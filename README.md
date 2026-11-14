@@ -1,100 +1,135 @@
 # Local AI Performance Monitor
 
+A desktop app that shows what a local AI model is doing on your computer and why it performs the way it does. It monitors CPU, memory and GPU load, benchmarks models served by Ollama or llama.cpp, and analyses GPU profiler reports. It is built with Tauri 2, Rust, React and TypeScript.
+
+Everything runs on your machine. The app talks only to loopback endpoints, sends no telemetry, and never downloads models or installs tools.
+
+## What it does
+
+### Monitor
+
+- **System load:** CPU usage (overall and per logical processor), memory, swap, and every detected NVIDIA GPU: usage, memory, temperature, power, clocks, memory-controller activity and PCIe throughput.
+- **Service and model state:** whether the AI service is connected, which models are installed and loaded, and how much of a loaded model sits on the GPU.
+- **Inference processes:** PID, CPU, memory and per-process GPU memory for Ollama, llama.cpp and LM Studio processes. GPU memory is shown only when a per-process source reports it; a device-wide total is never substituted.
+
+### Test
+
+- **Quick Benchmark:** stream a prompt through a model and get separate prompt-processing and generation speeds, token counts and durations, with hardware sampled alongside. Can be cancelled.
+- **Advanced Experiments:** fixed short/long workloads and a context-length preset, with warm-ups, repetitions, retained raw trials and summary statistics.
+- **llama-bench:** run llama.cpp's benchmark tool directly on a GGUF file. These results are kept apart from server benchmarks because they exclude tokenization and sampling.
+
+### Analyse
+
+- **Findings:** possible performance limits such as low occupancy, memory-throughput pressure, cache misses, memory stalls, launch overhead, GPU memory pressure, power or thermal limits, and context-length effects. Each finding lists its measurements, source, method, confidence, limitations and a next step. Without supporting evidence the app says so instead of guessing.
+- **Profiler reports:** capture a report with NVIDIA Nsight Compute, or import one exported as CSV. A capture profiles a short `llama-bench` run that the app starts itself; it never attaches to existing processes.
+- **Kernels:** per-kernel call counts and durations, plus mathematical execution (floating point, FP32, FP16, integer, matrix multiply-accumulate, tensor core, data conversion, memory instructions) classified from profiler counters only.
+- **Memory:** device memory bytes and throughput, L2 cache hit rate and activity, and memory stalls from the profiler, shown separately from live driver counters and model residency.
+- **Attention:** context-scaling charts, model architecture read from the backend, and a KV-cache size estimate with its assumptions stated.
+
+### Keep
+
+- **History:** benchmark runs, experiments, profiling sessions and llama-bench runs are saved in a local SQLite database and survive restarts.
+- **Compare:** benchmark runs side by side, and two profiling sessions over the counters they share, with warnings when GPU, driver, profiler version, model or workload differ.
+- **Export:** benchmark history as CSV or JSON; any session as JSON.
+
+## How measurements are labelled
+
+Every value is marked as measured, derived, estimated or unavailable, with its source. A few rules hold throughout:
+
+- A missing or unsupported counter is shown as unavailable, never as zero.
+- A saved benchmark result is never shown as live generation speed.
+- Hardware samples are system-wide unless a value is explicitly per process.
+- Precision and tensor-core use are never inferred from a model name, kernel name or quantization label.
+- Aggregate GPU memory traffic is never presented as model-weight reads, and total prompt or generation time is never presented as attention cost.
+- Profiler captures change timing and cache behaviour, so they are not compared with normal generation speed.
+
 ## Finding your way around
 
-- **Home** — AI service and loaded-model status, available essential resources, and explicitly historical benchmark speed.
-- **Performance** — select CPU, memory, a detected GPU, GPU memory or swap for a focused graph. Expand process, counter and diagnostic details when needed.
-- **Models** — installed/loaded models and backend connection details.
-- **Tests** — Quick Benchmark and Advanced Experiments. You can browse other pages while a test runs and return using its activity link.
-- **Analysis** — profiler overview/import, kernels, memory, attention and profiler sessions.
-- **History** — saved benchmark runs/comparisons, experiments and profiling reports, with existing deletion/export controls.
-- **Settings** — local connection, monitoring and chart preferences.
-
-The interface keeps its Windows light theme and Segoe system typography. Native measurements remain desktop-only; browser preview says when connection/hardware has not been checked. Generation speed is never presented as live external inference activity. See [UI simplification report](docs/UI_SIMPLIFICATION_REPORT.md) for visual evidence and validation limits.
-
-A local desktop dashboard for Windows 11 and Linux, built with Tauri 2, Rust, React and TypeScript. Hardware samples are **system-wide**. Final token and prompt-processing rates come only from benchmarks initiated in this app.
-
-**Status: the final feature backlog is implemented; live Nsight Compute capture and `llama-bench` runs are not yet validated against real tools.** See [docs/FINAL_FEATURES_REPORT.md](docs/FINAL_FEATURES_REPORT.md) for what each feature does and what was actually verified.
-
-Added in the final pass: user-started Nsight Compute capture of an app-launched `llama-bench` workload (**Analysis → Overview**), counter-based mathematical-execution and memory-traffic analysis (**Kernels**, **Memory**), evidence-based findings, profiling-session comparison (**History → Profiling**), direct `llama-bench` runs (**Tests → llama-bench**), model architecture discovery for the KV-cache estimate (**Analysis → Attention**), and per-process GPU memory (**Performance → Inference processes**). Tool locations are optional and set in **Settings → Profiling tools**; nothing is installed or elevated.
-
-Earlier status: Phase 03 import-first profiling and controlled experiments are implemented. See [PHASE_03_REPORT.md](docs/PHASE_03_REPORT.md) for acceptance and actual validation, including unverified live capture and deferred Linux runtime testing. Existing Phase 01/02 workflows are preserved.
-
-Use **Tests → Advanced Experiments** for fixed short/long workloads and context scaling with warmups, repetitions, raw API results and statistics. Use **Analysis → Overview** to import documented Nsight Compute long-form raw CSV, inspect kernels/memory counters and browse saved reports without rerunning inference. Deep profiling does not automatically attach to processes or launch tools. Profiler installation, capture permissions and hardware support are optional and never assumed. See [requirements and limitations](docs/PROFILING_LIMITATIONS.md) and [metric definitions](docs/PROFILING_METRICS.md).
-
-## Features
-
-- Passive CPU utilization, logical CPU count, RAM used / available / total through sysinfo.
-- Optional runtime-loaded NVIDIA NVML: utilization, VRAM used / free / total, temperature, power and graphics clock. Each failed counter has its own unavailable reason.
-- Windows display-adapter inventory through WMI; Linux display-adapter vendor and PCI identification through DRM sysfs. Linux PCI IDs are not marketed GPU model names.
-- Local Ollama version, installed models and loaded models; available quantization, parameter size and GPU residency metadata.
-- Controlled streaming benchmark with independent prefill and decode rates, API durations, token counts and cancellation.
-- Home, Performance, Models, Tests, Analysis, History and Settings pages in the existing responsive light theme.
-- Bounded histories: 120 hardware samples by default (30–600 configurable), last 20 completed throughput results, and up to 600 concurrent hardware samples for the latest benchmark.
-- Metric classification, source and missing-data explanations. No random or simulated performance data.
-- Loopback-only endpoints, redirects disabled, no shell or filesystem plugins, no telemetry uploads.
-
-The first NVML GPU is summarized on Home; Performance includes every detected NVML device. Adapter inventory can include integrated and virtual display devices.
-
-## Stack
-
-| Layer | Implementation |
+| Page | Purpose |
 | --- | --- |
-| Desktop | Tauri 2 (Rust dependency minimum 2.12) |
-| Native telemetry | sysinfo 0.33; nvml-wrapper 0.11; Windows wmi 0.18 |
-| HTTP / cancellation | reqwest 0.12; Tokio; CancellationToken |
-| UI | React 19; TypeScript; Vite 6; Tailwind 4 |
-| Visualization | Apache ECharts 6; Lucide |
-| Tests | Vitest 3, Testing Library; Rust unit tests |
+| **Home** | Service and model state, and essential load at a glance. |
+| **Performance** | Detailed graphs and counters for CPU, memory, GPU, GPU memory and swap; inference processes. |
+| **Models** | Installed and loaded models, and backend connection details. |
+| **Tests** | Quick Benchmark, Advanced Experiments and llama-bench. |
+| **Analysis** | Overview (findings, capture, import), Kernels, Memory, Attention and Profiler Sessions. |
+| **History** | Saved benchmark runs, experiments, profiling sessions and llama-bench runs. |
+| **Settings** | Provider, endpoint, sampling, charts and optional tool locations. |
 
-Dependency ranges are declared and npm/Cargo lockfiles are now generated. Native runtime and Linux validation still require verification.
+You can browse other pages while a test or capture runs; a banner links back to it.
 
 ## Requirements
 
 - Node.js 22 LTS or later with npm.
 - Current stable Rust with Cargo and rustfmt.
-- Platform requirements from the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
-- Optional: a running [Ollama](https://ollama.com/) service with an installed text-generation model.
-- Optional: supported NVIDIA GPU and driver exposing NVML. CUDA Toolkit is not required by this implementation.
+- The platform packages listed in the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+Optional, each enabling the features named:
+
+| Optional component | Enables |
+| --- | --- |
+| [Ollama](https://ollama.com/) or a running llama.cpp server with a model | Model discovery, benchmarks and experiments |
+| NVIDIA GPU with a driver exposing NVML | GPU monitoring |
+| [NVIDIA Nsight Compute](https://developer.nvidia.com/nsight-compute) (`ncu`) | Live profiler capture |
+| `llama-bench` from a llama.cpp build | llama-bench runs, and the workload for a live capture |
+
+The CUDA Toolkit is not required. Without the optional tools the app still monitors hardware and can import profiler CSV reports captured elsewhere.
 
 ### Windows 11
 
-Install Rust using its MSVC toolchain, Visual Studio Build Tools with **Desktop development with C++** and the Windows SDK, and Microsoft Edge WebView2 Runtime. Open a fresh terminal after installation. Check:
-
-```powershell
-rustc --version
-cargo --version
-node --version
-npm --version
-```
+Install Rust with the MSVC toolchain, Visual Studio Build Tools with **Desktop development with C++** and the Windows SDK, and the Microsoft Edge WebView2 Runtime. Open a fresh terminal afterwards.
 
 ### Linux
 
-Install Rust and your distribution's Tauri / WebKitGTK development prerequisites. For Debian / Ubuntu, the official prerequisites include:
+Install Rust and your distribution's Tauri and WebKitGTK development packages. On Debian or Ubuntu:
 
 ```bash
 sudo apt update
 sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev
 ```
 
-Other distributions need their equivalent packages. Use the official prerequisite page for the current platform list.
+History also needs the system SQLite runtime (`libsqlite3.so.0`).
 
 ## Run
 
-From this project directory:
-
 ```bash
 npm install
+```
+
+```bash
 npm run tauri dev
 ```
 
-If Ollama is installed but not running, start it separately with `ollama serve`. If it is already running in the tray, do not start a second server. The default endpoint is `http://127.0.0.1:11434`.
+If Ollama is installed but not running, start it with `ollama serve`. The default endpoint is `http://127.0.0.1:11434`; a llama.cpp server is typically on port 8080 and must already have a model loaded. Choose the provider and endpoint in **Settings**.
 
-The app will not download models. Select an existing installed model, enter a prompt in Tests → Quick Benchmark and run. Generation is capped at 512 output tokens; Ollama's model/context defaults otherwise apply.
+To run a first test, pick an installed model in **Tests → Quick Benchmark**, enter a prompt and run. Output is capped at 512 tokens.
 
-`npm run dev` opens only a browser preview on `http://127.0.0.1:1420`. Browser mode explicitly marks native monitoring and inference unavailable; it is not a fallback hardware collector.
+`npm run dev` opens a browser preview only. It marks hardware monitoring and inference as unavailable; it does not collect anything.
 
-## Development commands
+## Profiling tools
+
+`ncu` and `llama-bench` are found on `PATH` or in default install folders. If they live elsewhere, set their location in **Settings → Profiling tools**. **Analysis → Overview** lists what was detected and why anything is unavailable.
+
+To capture a report, choose a GGUF model file, pick a section set (`basic` is faster; `full` collects the instruction, memory and cache counters the Kernels and Memory views use), and start. You can cancel at any time; the profiler and the workload it started are stopped together. Capture files are written to `profiling-captures` in the app data folder and are not deleted automatically.
+
+To import a report captured elsewhere, export it first:
+
+```bash
+ncu --import capture.ncu-rep --page raw --csv --print-units base > capture.csv
+```
+
+An imported CSV does not record the model, GPU or profiler version, so the app leaves those unrecorded.
+
+The app never elevates privileges or works around counter restrictions. If your GPU, driver or permissions do not allow a capture, it reports the profiler's own explanation.
+
+## Data and privacy
+
+- Only loopback HTTP(S) endpoints are accepted; remote hosts and redirects are rejected.
+- Benchmark history and analysis sessions are stored in SQLite in the app data folder. Prompts and generated text are not stored.
+- Preferences are kept in the WebView's local storage.
+- Up to 200 analysis sessions are kept; you delete them yourself. Benchmark history has no cap and loads 200 runs per page.
+- Sampling interval is 500–10000 ms and retained live samples 30–600, both set in Settings.
+
+## Development
 
 ```bash
 npm run typecheck
@@ -102,43 +137,50 @@ npm run lint
 npm test
 npm run build
 cargo fmt --manifest-path src-tauri/Cargo.toml
-cargo check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run tauri build
 ```
 
-The last command builds a desktop executable; installer bundling is disabled for this MVP. Review and commit the generated package-lock.json and Cargo.lock after a successful dependency installation.
+`npm run tauri build` produces a desktop executable; installer bundling is turned off.
 
-## Preferences and data
+| Layer | Implementation |
+| --- | --- |
+| Desktop | Tauri 2 |
+| Native telemetry | sysinfo, nvml-wrapper, WMI on Windows |
+| HTTP, processes, cancellation | reqwest, Tokio, CancellationToken |
+| Storage | System SQLite |
+| UI | React 19, TypeScript, Vite 6, Tailwind 4 |
+| Charts and icons | Apache ECharts 6, Lucide |
+| Tests | Vitest and Testing Library; Rust unit tests |
 
-Settings allows loopback endpoint, hardware sample delay (500–10000 ms), sample retention and chart visibility. Hardware polling waits for the previous native call to finish, so the actual interval is sample time plus the configured delay. Ollama discovery runs every 10 seconds and can be retried manually.
+## Verification status
 
-Only preferences persist in the WebView's local storage. Metrics, prompts, output and benchmark results stay in application memory and reset on restart. The service receives benchmark prompts locally. Remote endpoints are rejected rather than allowed after a warning.
+Monitoring, benchmarks, experiments, history, architecture discovery and per-process GPU memory have been exercised in the desktop app on Windows 11 with an NVIDIA GPU and Ollama.
+
+Not yet verified against real tools:
+
+- A live Nsight Compute capture, including whether a given GPU, driver and permission set allows one.
+- A `llama-bench` run.
+- Kernel and memory analysis against a real profiler report; the counter matching follows Nsight Compute's naming convention.
+- Building or running on Linux.
+
+Details are in [docs/FINAL_FEATURES_REPORT.md](docs/FINAL_FEATURES_REPORT.md).
 
 ## Troubleshooting
 
-- **Cannot find cargo / linker:** install Rust and platform build prerequisites; restart the terminal.
-- **ENOTFOUND during npm install:** fix registry DNS/network access; do not interpret a failed install as a source-build result.
-- **Ollama disconnected:** check that the service runs, its port matches Settings, and local firewall rules permit access. Try `http://127.0.0.1:11434/api/version` in your browser.
-- **NVML unavailable:** install a supported NVIDIA driver; CPU/RAM monitoring should continue. NVML initialization is attempted once per app session; restart after repairing the driver.
-- **Missing GPU counter:** some devices, WDDM modes and driver versions do not expose every counter. Unavailable is distinct from zero.
-- **No model selected:** install a model with Ollama separately, then refresh Models.
-- **Cancelled output:** partial text is retained but no final throughput is fabricated. HTTP stream cancellation does not guarantee immediate server-side resource release.
-- **Different repeated rates:** model loading, prompt caching, thermal state and other workloads change results. Prefill metrics describe what Ollama actually evaluated.
+- **Cannot find cargo or a linker:** install Rust and the platform build prerequisites, then restart the terminal.
+- **Service disconnected:** check that the service is running and its port matches Settings. Try `http://127.0.0.1:11434/api/version` in a browser.
+- **No model to select:** install a model with your backend, then refresh **Models**.
+- **GPU monitoring unavailable:** install a supported NVIDIA driver and restart the app. CPU and memory monitoring continue without it.
+- **A GPU counter is unavailable:** some devices and driver modes do not expose every counter. Unavailable is not zero.
+- **Tool not detected:** set its location in **Settings → Profiling tools**.
+- **Capture failed:** read the profiler message in the session details; unsupported hardware and counter permissions are the usual causes.
+- **Cancelled benchmark:** partial text is kept but no final speed is reported. The backend may take a moment to release the GPU.
+- **Repeated runs differ:** model loading, prompt caching, temperature and other workloads all change results.
 
-See [ARCHITECTURE.md](docs/ARCHITECTURE.md), [METRICS.md](docs/METRICS.md) and [PHASE_01_REPORT.md](docs/PHASE_01_REPORT.md).
+## More documentation
 
-
-## Phase 02 additions
-
-Successful benchmarks now retain finalized results and hardware captures locally (last 20 runs). The Benchmark page provides a comparison table, JSON export and deletion. Prompts and output remain ephemeral. This supersedes Phase 1 documentation stating that all metric histories reset on restart. See [docs/PHASE_02_REPORT.md](docs/PHASE_02_REPORT.md).
-
-## Phase 02 continuation (28 October 2026)
-
-The owner has verified the original 13 Windows workflows; this continuation preserves them and uses automated regression checks rather than asking for repeated confirmation.
-
-Added native SQLite history with idempotent migration (legacy browser data retained), CSV export, process sorting, per-core/swap and optional expanded GPU/PCIe counters, llama.cpp provider selection and conservative diagnostics. History pages load 200 records without a database retention cap. JSON/CSV exports read the entire native history. Browser preview retains the old bounded fallback.
-
-Select Ollama or llama.cpp in Settings and configure the matching loopback endpoint (typically 11434 or 8080). llama.cpp must already be running with a loaded model. Its native completion endpoint uses raw prompts; timings are normalized only where actually supplied. No models or servers are installed automatically.
-
-SQLite uses the app data directory and system runtime: winsqlite3.dll on Windows, libsqlite3.so.0 on Linux (install the distribution SQLite runtime if absent). Migration errors leave legacy history untouched. Prompts/output are not stored in SQLite. Preserve the database when upgrading. See docs/PHASE_02_GAP_AUDIT.md, docs/DESIGN_SYSTEM.md and docs/PHASE_02_REPORT.md for remaining validation limits. Earlier README statements about only browser storage or a dark theme are historical; the current design is light.
+- [Architecture](docs/ARCHITECTURE.md)
+- [Metric definitions](docs/METRICS.md) and [profiling metrics](docs/PROFILING_METRICS.md)
+- [Profiling requirements and limitations](docs/PROFILING_LIMITATIONS.md)
+- [Design system](docs/DESIGN_SYSTEM.md)
