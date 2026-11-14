@@ -1,9 +1,9 @@
 export const pages = ['Home', 'Performance', 'Models', 'Tests', 'Analysis', 'History', 'Settings'] as const;
 export type Page = typeof pages[number];
 export type Route = { page: Page; view?: string };
-export const testViews = ['Quick Benchmark', 'Advanced Experiments'];
+export const testViews = ['Quick Benchmark', 'Advanced Experiments', 'llama-bench'];
 export const analysisViews = ['Overview', 'Kernels', 'Memory', 'Attention', 'Profiler Sessions'];
-export const historyViews = ['Benchmark runs', 'Experiments', 'Profiling'];
+export const historyViews = ['Benchmark runs', 'Experiments', 'Profiling', 'llama-bench'];
 export function readRoute(hash: string): Route {
   let path: string;
   try { path = decodeURIComponent(hash.replace(/^#\/?/, '')); } catch { return { page: 'Home' }; }

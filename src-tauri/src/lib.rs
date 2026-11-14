@@ -1,4 +1,6 @@
 mod benchmark;
+mod capture;
+mod llamabench;
 mod metrics;
 mod monitor;
 mod ollama;
@@ -6,6 +8,7 @@ mod platform;
 mod profiling;
 mod providers;
 mod storage;
+mod tools;
 
 use std::sync::{Arc, Mutex};
 use tauri::{ipc::Channel, Manager, State};
@@ -124,10 +127,117 @@ async fn cancel_benchmark(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 #[tauri::command]
-async fn profiler_capabilities() -> Result<Vec<profiling::Capability>, String> {
-    tauri::async_runtime::spawn_blocking(profiling::capabilities)
-        .await
-        .map_err(|e| e.to_string())
+async fn profiler_capabilities(
+    ncu_path: Option<String>,
+    llama_bench_path: Option<String>,
+) -> Result<Vec<profiling::Capability>, String> {
+    Ok(profiling::capabilities(ncu_path, llama_bench_path).await)
+}
+/// Claims the single long-running-operation slot shared with benchmarks, so a
+/// capture, a llama-bench run and a server benchmark never overlap and
+/// `cancel_benchmark` stops whichever is active.
+async fn begin_operation(state: &State<'_, AppState>) -> Result<CancellationToken, String> {
+    let mut active = state.benchmark.lock().await;
+    if active.is_some() {
+        return Err("Another benchmark or capture is already running".into());
+    }
+    let cancel = CancellationToken::new();
+    *active = Some(cancel.clone());
+    Ok(cancel)
+}
+#[tauri::command]
+async fn run_llama_bench(
+    tool_path: Option<String>,
+    model: String,
+    options: llamabench::BenchOptions,
+    state: State<'_, AppState>,
+) -> Result<llamabench::BenchRun, String> {
+    options.validate()?;
+    let program = tools::require(tools::Tool::LlamaBench, tool_path.as_deref())?;
+    let model = llamabench::validate_model(&model)?;
+    let cancel = begin_operation(&state).await?;
+    let result = llamabench::run(&program, &model, &options, &cancel).await;
+    *state.benchmark.lock().await = None;
+    result
+}
+#[tauri::command]
+async fn run_ncu_capture(
+    app: tauri::AppHandle,
+    ncu_path: Option<String>,
+    llama_bench_path: Option<String>,
+    model: String,
+    options: capture::CaptureOptions,
+    state: State<'_, AppState>,
+) -> Result<capture::CaptureResult, String> {
+    options.validate()?;
+    let ncu = tools::require(tools::Tool::Ncu, ncu_path.as_deref())?;
+    let workload = tools::require(tools::Tool::LlamaBench, llama_bench_path.as_deref())?;
+    let model = llamabench::validate_model(&model)?;
+    let output = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("profiling-captures");
+    let cancel = begin_operation(&state).await?;
+    let result = capture::run(&ncu, &workload, &model, &options, output, &cancel).await;
+    *state.benchmark.lock().await = None;
+    result
+}
+/// Native file picker for tool executables and GGUF models. The frontend never
+/// supplies a path the user did not choose here.
+#[tauri::command]
+async fn pick_file(kind: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let tool = match kind.as_str() {
+            "ncu" => Some(tools::Tool::Ncu),
+            "llama-bench" => Some(tools::Tool::LlamaBench),
+            "gguf" => None,
+            _ => return Err("Unknown file kind".to_owned()),
+        };
+        let dialog = match tool {
+            Some(tool) => {
+                let dialog =
+                    rfd::FileDialog::new().set_title(format!("Locate {}", tool.file_name()));
+                if cfg!(windows) {
+                    dialog.add_filter("Executable", &["exe"])
+                } else {
+                    dialog
+                }
+            }
+            None => rfd::FileDialog::new()
+                .set_title("Choose a GGUF model file")
+                .add_filter("GGUF model", &["gguf"])
+                .add_filter("All files (Ollama blobs have no extension)", &["*"]),
+        };
+        let Some(path) = dialog.pick_file() else {
+            return Ok(None);
+        };
+        let text = path.to_string_lossy().into_owned();
+        match tool {
+            Some(tool) => {
+                tools::validate_custom(tool, &text)?;
+            }
+            None => {
+                llamabench::validate_model(&text)?;
+            }
+        }
+        Ok(Some(text))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn model_architecture(
+    endpoint: String,
+    model: String,
+    state: State<'_, AppState>,
+    provider: Option<providers::Provider>,
+) -> Result<providers::Architecture, String> {
+    if model.is_empty() || model.len() > 256 {
+        return Err("Select an installed model".into());
+    }
+    let base = ollama::endpoint(&endpoint)?;
+    providers::architecture(&state.client, &base, provider.unwrap_or_default(), &model).await
 }
 #[tauri::command]
 async fn import_profile(csv: String) -> Result<profiling::Report, String> {
@@ -159,7 +269,7 @@ async fn analysis_store(
                     .ok_or("Invalid session timestamp")?;
                 let kind = s["kind"]
                     .as_str()
-                    .filter(|s| ["profile", "experiment"].contains(s))
+                    .filter(|s| ["profile", "experiment", "llama-bench"].contains(s))
                     .ok_or("Invalid session kind")?;
                 let payload = s.to_string();
                 if payload.len() > 8 * 1024 * 1024 {
@@ -167,7 +277,7 @@ async fn analysis_store(
                 }
                 let mut summary = s.clone();
                 let obj = summary.as_object_mut().ok_or("Invalid session object")?;
-                let details = serde_json::json!({"report":obj.remove("report"),"trials":obj.remove("trials")}).to_string();
+                let details = serde_json::json!({"report":obj.remove("report"),"trials":obj.remove("trials"),"raw":obj.remove("raw")}).to_string();
                 let summary = summary.to_string();
                 db.query("BEGIN IMMEDIATE")?;
                 let saved = (|| {
@@ -205,7 +315,7 @@ async fn analysis_store(
                 let mut s: serde_json::Value = serde_json::from_str(summary.first().ok_or("Session not found")?).map_err(|e|e.to_string())?;
                 if let Some(d) = details.first() {
                     let d: serde_json::Value = serde_json::from_str(d).map_err(|e|e.to_string())?;
-                    for key in ["report","trials"] { if !d[key].is_null() { s[key] = d[key].clone(); } }
+                    for key in ["report","trials","raw"] { if !d[key].is_null() { s[key] = d[key].clone(); } }
                 }
                 return Ok(vec![s]);
             }
@@ -220,16 +330,25 @@ async fn analysis_store(
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn export_benchmarks(json: String) -> Result<Option<String>, String> {
+async fn export_benchmarks(json: String, name: Option<String>) -> Result<Option<String>, String> {
+    // Suggested file name only; the user confirms the destination in the dialog.
+    let name = name
+        .filter(|n| {
+            n.len() <= 80
+                && n.ends_with(".json")
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        })
+        .unwrap_or_else(|| "model-monitor-runs.json".into());
     if json.len() > 32 * 1024 * 1024 {
         return Err("Export exceeds 32 MiB".into());
     }
     serde_json::from_str::<serde_json::Value>(&json).map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = rfd::FileDialog::new()
-            .set_title("Export benchmark history")
+            .set_title("Export as JSON")
             .add_filter("JSON", &["json"])
-            .set_file_name("model-monitor-runs.json")
+            .set_file_name(name)
             .save_file()
         else {
             return Ok(None);
@@ -331,7 +450,11 @@ pub fn run() {
             profiler_capabilities,
             import_profile,
             analysis_store,
-            run_experiment_trial
+            run_experiment_trial,
+            run_llama_bench,
+            run_ncu_capture,
+            pick_file,
+            model_architecture
         ])
         .run(tauri::generate_context!())
         .expect("Could not start Local AI Performance Monitor");

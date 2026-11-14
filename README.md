@@ -10,13 +10,17 @@
 - **History** — saved benchmark runs/comparisons, experiments and profiling reports, with existing deletion/export controls.
 - **Settings** — local connection, monitoring and chart preferences.
 
-The interface keeps its Windows light theme and Segoe system typography. Native measurements remain desktop-only; browser preview says when connection/hardware has not been checked. Generation speed is never presented as live external inference activity. See [UI simplification report](UI_SIMPLIFICATION_REPORT.md) for visual evidence and validation limits.
+The interface keeps its Windows light theme and Segoe system typography. Native measurements remain desktop-only; browser preview says when connection/hardware has not been checked. Generation speed is never presented as live external inference activity. See [UI simplification report](docs/UI_SIMPLIFICATION_REPORT.md) for visual evidence and validation limits.
 
 A local desktop dashboard for Windows 11 and Linux, built with Tauri 2, Rust, React and TypeScript. Hardware samples are **system-wide**. Final token and prompt-processing rates come only from benchmarks initiated in this app.
 
-**Status: Phase 03 import-first profiling and controlled experiments are implemented.** See [PHASE_03_REPORT.md](PHASE_03_REPORT.md) for acceptance and actual validation, including unverified live capture and deferred Linux runtime testing. Existing Phase 01/02 workflows are preserved.
+**Status: the final feature backlog is implemented; live Nsight Compute capture and `llama-bench` runs are not yet validated against real tools.** See [docs/FINAL_FEATURES_REPORT.md](docs/FINAL_FEATURES_REPORT.md) for what each feature does and what was actually verified.
 
-Use **Tests → Advanced Experiments** for fixed short/long workloads and context scaling with warmups, repetitions, raw API results and statistics. Use **Analysis → Overview** to import documented Nsight Compute long-form raw CSV, inspect kernels/memory counters and browse saved reports without rerunning inference. Deep profiling does not automatically attach to processes or launch tools. Profiler installation, capture permissions and hardware support are optional and never assumed. See [requirements and limitations](PROFILING_LIMITATIONS.md) and [metric definitions](PROFILING_METRICS.md).
+Added in the final pass: user-started Nsight Compute capture of an app-launched `llama-bench` workload (**Analysis → Overview**), counter-based mathematical-execution and memory-traffic analysis (**Kernels**, **Memory**), evidence-based findings, profiling-session comparison (**History → Profiling**), direct `llama-bench` runs (**Tests → llama-bench**), model architecture discovery for the KV-cache estimate (**Analysis → Attention**), and per-process GPU memory (**Performance → Inference processes**). Tool locations are optional and set in **Settings → Profiling tools**; nothing is installed or elevated.
+
+Earlier status: Phase 03 import-first profiling and controlled experiments are implemented. See [PHASE_03_REPORT.md](docs/PHASE_03_REPORT.md) for acceptance and actual validation, including unverified live capture and deferred Linux runtime testing. Existing Phase 01/02 workflows are preserved.
+
+Use **Tests → Advanced Experiments** for fixed short/long workloads and context scaling with warmups, repetitions, raw API results and statistics. Use **Analysis → Overview** to import documented Nsight Compute long-form raw CSV, inspect kernels/memory counters and browse saved reports without rerunning inference. Deep profiling does not automatically attach to processes or launch tools. Profiler installation, capture permissions and hardware support are optional and never assumed. See [requirements and limitations](docs/PROFILING_LIMITATIONS.md) and [metric definitions](docs/PROFILING_METRICS.md).
 
 ## Features
 
@@ -122,12 +126,12 @@ Only preferences persist in the WebView's local storage. Metrics, prompts, outpu
 - **Cancelled output:** partial text is retained but no final throughput is fabricated. HTTP stream cancellation does not guarantee immediate server-side resource release.
 - **Different repeated rates:** model loading, prompt caching, thermal state and other workloads change results. Prefill metrics describe what Ollama actually evaluated.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md), [METRICS.md](METRICS.md) and [PHASE_01_REPORT.md](PHASE_01_REPORT.md).
+See [ARCHITECTURE.md](docs/ARCHITECTURE.md), [METRICS.md](docs/METRICS.md) and [PHASE_01_REPORT.md](docs/PHASE_01_REPORT.md).
 
 
 ## Phase 02 additions
 
-Successful benchmarks now retain finalized results and hardware captures locally (last 20 runs). The Benchmark page provides a comparison table, JSON export and deletion. Prompts and output remain ephemeral. This supersedes Phase 1 documentation stating that all metric histories reset on restart. See PHASE_02_REPORT.md.
+Successful benchmarks now retain finalized results and hardware captures locally (last 20 runs). The Benchmark page provides a comparison table, JSON export and deletion. Prompts and output remain ephemeral. This supersedes Phase 1 documentation stating that all metric histories reset on restart. See [docs/PHASE_02_REPORT.md](docs/PHASE_02_REPORT.md).
 
 ## Phase 02 continuation (28 October 2026)
 
@@ -137,4 +141,4 @@ Added native SQLite history with idempotent migration (legacy browser data retai
 
 Select Ollama or llama.cpp in Settings and configure the matching loopback endpoint (typically 11434 or 8080). llama.cpp must already be running with a loaded model. Its native completion endpoint uses raw prompts; timings are normalized only where actually supplied. No models or servers are installed automatically.
 
-SQLite uses the app data directory and system runtime: winsqlite3.dll on Windows, libsqlite3.so.0 on Linux (install the distribution SQLite runtime if absent). Migration errors leave legacy history untouched. Prompts/output are not stored in SQLite. Preserve the database when upgrading. See PHASE_02_GAP_AUDIT.md, DESIGN_SYSTEM.md and PHASE_02_REPORT.md for remaining validation limits. Earlier README statements about only browser storage or a dark theme are historical; the current design is light.
+SQLite uses the app data directory and system runtime: winsqlite3.dll on Windows, libsqlite3.so.0 on Linux (install the distribution SQLite runtime if absent). Migration errors leave legacy history untouched. Prompts/output are not stored in SQLite. Preserve the database when upgrading. See docs/PHASE_02_GAP_AUDIT.md, docs/DESIGN_SYSTEM.md and docs/PHASE_02_REPORT.md for remaining validation limits. Earlier README statements about only browser storage or a dark theme are historical; the current design is light.

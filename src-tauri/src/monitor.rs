@@ -4,7 +4,8 @@ use nvml_wrapper::{
     Nvml,
 };
 use serde::Serialize;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::HashMap;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 #[derive(Serialize)]
@@ -58,13 +59,65 @@ pub struct Monitor {
     nvml: Result<Nvml, String>,
     primed: bool,
     inventory: Result<Vec<crate::platform::Adapter>, String>,
+    process_gpu: Option<(Instant, ProcessGpu)>,
+}
+/// Per-process dedicated GPU memory keyed by PID, with the source that
+/// reported it, or the reason no reliable per-process source exists.
+type ProcessGpu = Result<(HashMap<u32, u64>, &'static str), String>;
+
+fn nvml_process_memory(nvml: &Nvml) -> Option<HashMap<u32, u64>> {
+    use nvml_wrapper::enums::device::UsedGpuMemory;
+    let mut map = HashMap::new();
+    for index in 0..nvml.device_count().ok()? {
+        let Ok(device) = nvml.device_by_index(index) else {
+            continue;
+        };
+        let processes = device
+            .running_compute_processes()
+            .into_iter()
+            .chain(device.running_graphics_processes())
+            .flatten();
+        for process in processes {
+            // Under WDDM the driver reports this as unavailable; it is skipped, never zeroed.
+            if let UsedGpuMemory::Used(bytes) = process.used_gpu_memory {
+                *map.entry(process.pid).or_insert(0) += bytes;
+            }
+        }
+    }
+    (!map.is_empty()).then_some(map)
+}
+
+/// Parses `pid_<pid>_luid_...` instance names from the Windows GPU counters.
+pub fn pid_from_instance(name: &str) -> Option<u32> {
+    name.strip_prefix("pid_")?.split('_').next()?.parse().ok()
+}
+
+fn process_gpu(nvml: Option<&Nvml>) -> ProcessGpu {
+    if let Some(map) = nvml.and_then(nvml_process_memory) {
+        return Ok((
+            map,
+            "NVML process accounting · per process · dedicated GPU memory",
+        ));
+    }
+    crate::platform::process_gpu_memory().map(|rows| {
+        let mut map = HashMap::new();
+        for (instance, bytes) in rows {
+            if let Some(pid) = pid_from_instance(&instance) {
+                *map.entry(pid).or_insert(0) += bytes;
+            }
+        }
+        (
+            map,
+            "Windows GPU performance counters · per process · dedicated GPU memory, all adapters",
+        )
+    })
 }
 impl Monitor {
     pub fn new() -> Self {
         let mut system = System::new();
         system.refresh_cpu_usage();
         system.refresh_memory();
-        Self { system, nvml: Nvml::init().map_err(|e| format!("NVML unavailable: {e}. Install a supported NVIDIA driver; non-NVIDIA GPU telemetry is unavailable in Phase 1.")), primed: false, inventory: crate::platform::adapters() }
+        Self { system, nvml: Nvml::init().map_err(|e| format!("NVML unavailable: {e}. Install a supported NVIDIA driver; non-NVIDIA GPU telemetry is unavailable in Phase 1.")), primed: false, inventory: crate::platform::adapters(), process_gpu: None }
     }
     pub fn sample(&mut self) -> Snapshot {
         self.system.refresh_cpu_usage();
@@ -165,6 +218,65 @@ impl Monitor {
                 }
             },
         }
+        const NAMES: [&str; 6] = [
+            "ollama",
+            "llama-server",
+            "llama-cli",
+            "llama.cpp",
+            "lm studio",
+            "lm-studio",
+        ];
+        let inference: Vec<(u32, String)> = self
+            .system
+            .processes()
+            .iter()
+            .filter_map(|(pid, p)| {
+                let name = p.name().to_string_lossy().into_owned();
+                let lower = name.to_lowercase();
+                NAMES
+                    .iter()
+                    .any(|n| lower.contains(n))
+                    .then(|| (pid.as_u32(), name))
+            })
+            .collect();
+        // Queried only while inference processes exist, at most every three seconds.
+        if inference.is_empty() {
+            self.process_gpu = None;
+        } else if self
+            .process_gpu
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(3))
+        {
+            self.process_gpu = Some((Instant::now(), process_gpu(self.nvml.as_ref().ok())));
+        }
+        let gpu_memory = |pid: u32| match self.process_gpu.as_ref().map(|(_, r)| r) {
+            Some(Ok((map, source))) => match map.get(&pid) {
+                Some(bytes) => Metric::measured(*bytes as f64, "bytes", source),
+                None => Metric::unavailable(
+                    "bytes",
+                    source,
+                    "No GPU memory instance is reported for this process",
+                ),
+            },
+            Some(Err(reason)) => {
+                Metric::unavailable("bytes", "Per-process GPU accounting", reason.clone())
+            }
+            None => Metric::unavailable("bytes", "Per-process GPU accounting", "Not sampled"),
+        };
+        let processes = inference
+            .into_iter()
+            .filter_map(|(pid, name)| {
+                let p = self.system.process(sysinfo::Pid::from_u32(pid))?;
+                Some(InferenceProcess {
+                    pid,
+                    name,
+                    cpu_percent: p.cpu_usage(),
+                    ram_bytes: p.memory(),
+                    status: format!("{:?}", p.status()),
+                    gpu_memory: gpu_memory(pid),
+                })
+            })
+            .collect();
         Snapshot {
             timestamp_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -217,40 +329,7 @@ impl Monitor {
                     }
                 })
                 .collect(),
-            processes: self
-                .system
-                .processes()
-                .iter()
-                .filter_map(|(pid, p)| {
-                    let name = p.name().to_string_lossy().into_owned();
-                    let lower = name.to_lowercase();
-                    if ![
-                        "ollama",
-                        "llama-server",
-                        "llama-cli",
-                        "llama.cpp",
-                        "lm studio",
-                        "lm-studio",
-                    ]
-                    .iter()
-                    .any(|n| lower.contains(n))
-                    {
-                        return None;
-                    }
-                    Some(InferenceProcess {
-                        pid: pid.as_u32(),
-                        name,
-                        cpu_percent: p.cpu_usage(),
-                        ram_bytes: p.memory(),
-                        status: format!("{:?}", p.status()),
-                        gpu_memory: Metric::unavailable(
-                            "bytes",
-                            "NVML process accounting",
-                            "Not reliably attributable across platforms and WDDM",
-                        ),
-                    })
-                })
-                .collect(),
+            processes,
             gpus,
             gpu_status,
             adapters: self.inventory.as_ref().cloned().unwrap_or_default(),
@@ -272,6 +351,33 @@ mod tests {
         let m = nv_metric(Err(nvml_wrapper::error::NvmlError::NotSupported), "KB/s");
         assert!(m.value.is_none());
         assert!(m.reason.is_some());
+    }
+    #[test]
+    fn process_instances_map_to_pids_without_guessing() {
+        assert_eq!(
+            pid_from_instance("pid_22272_luid_0x00000000_0x0000FF8C_phys_0"),
+            Some(22272)
+        );
+        assert_eq!(pid_from_instance("luid_0x0_phys_0"), None);
+        assert_eq!(pid_from_instance("pid_x_luid"), None);
+    }
+    #[test]
+    fn process_attribution_never_uses_device_totals() {
+        let mut m = Monitor::new();
+        let s = m.sample();
+        let total: f64 = s.gpus.iter().filter_map(|g| g.vram_used.value).sum();
+        for p in &s.processes {
+            // Either a per-process source reported a value, or it is explicitly unavailable.
+            match p.gpu_memory.value {
+                Some(v) => {
+                    assert!(p.gpu_memory.source.contains("per process"));
+                    // A device-wide total is never substituted for a process value.
+                    assert!(!p.gpu_memory.source.contains("system-wide"));
+                    assert!(v >= 0.0 && total >= 0.0);
+                }
+                None => assert!(p.gpu_memory.reason.is_some()),
+            }
+        }
     }
     #[test]
     fn absent_nvml_keeps_cpu_and_ram_available() {

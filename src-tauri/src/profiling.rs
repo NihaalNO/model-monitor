@@ -1,4 +1,6 @@
-//! Import-only profiling boundary. Never starts or attaches to a workload.
+//! Profiler capability inventory and validated Nsight Compute CSV import.
+//! Live capture lives in `capture.rs` and reuses `import` below.
+use crate::tools::{self, Located, Tool};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,67 +10,232 @@ pub struct Capability {
     pub status: String,
     pub detail: String,
     pub reference: String,
+    pub path: Option<String>,
+    pub version: Option<String>,
 }
-fn locate_tool(executable: &str, paths: &[std::path::PathBuf]) -> &'static str {
-    let mut denied = false;
-    for dir in paths {
-        match dir.join(executable).metadata() {
-            Ok(m) if m.is_file() => return "Unverified",
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied = true,
-            _ => {}
+impl Capability {
+    fn new(name: &str, status: &str, detail: impl Into<String>, reference: &str) -> Self {
+        Self {
+            name: name.into(),
+            status: status.into(),
+            detail: detail.into(),
+            reference: reference.into(),
+            path: None,
+            version: None,
         }
     }
-    if denied {
-        "Permission denied"
+}
+const NCU_DOCS: &str = "https://docs.nvidia.com/nsight-compute/NsightComputeCli/";
+const NVML_DOCS: &str = "https://developer.nvidia.com/nvidia-management-library-nvml";
+const BENCH_DOCS: &str = "https://github.com/ggml-org/llama.cpp/tree/master/tools/llama-bench";
+fn first_line(text: &str) -> Option<String> {
+    text.trim()
+        .lines()
+        .next()
+        .map(|l| l.trim().chars().take(200).collect::<String>())
+        .filter(|l| !l.is_empty())
+}
+fn clip(text: &str) -> String {
+    let text = text.trim();
+    if text.chars().count() > 1500 {
+        format!("{}…", text.chars().take(1500).collect::<String>())
     } else {
-        "Not detected"
+        text.into()
     }
 }
-pub fn capabilities() -> Vec<Capability> {
-    let mut result = Vec::new();
-    for (name, executable, reference) in [
-        (
-            "Nsight Compute CLI",
-            "ncu",
-            "https://developer.nvidia.com/nsight-compute",
-        ),
-        (
-            "Nsight Systems CLI",
-            "nsys",
-            "https://developer.nvidia.com/nsight-systems",
-        ),
-        (
-            "llama-bench",
-            "llama-bench",
-            "https://github.com/ggml-org/llama.cpp/tree/master/tools/llama-bench",
-        ),
-    ] {
-        let paths = std::env::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-            .unwrap_or_default();
-        let executable = if cfg!(windows) {
-            format!("{executable}.exe")
-        } else {
-            executable.into()
-        };
-        let status = locate_tool(&executable, &paths);
-        result.push(Capability { name: name.into(), status: status.into(), detail: if status == "Unverified" { "Executable found on PATH; version, execution and device compatibility have not been verified." } else if status == "Permission denied" { "Access denied while checking an executable path. No elevation is attempted." } else { "Not found on PATH. It may be installed elsewhere; no software will be installed automatically." }.into(), reference: reference.into() });
-    }
-    let gpu = nvml_wrapper::Nvml::init().and_then(|n| n.device_count());
-    let gpu_status = match &gpu {
-        Ok(n) if *n > 0 => "Supported",
-        Err(nvml_wrapper::error::NvmlError::NoPermission) => "Permission denied",
-        _ => "Not detected",
+/// Locates a tool and, when found, proves it executes with a harmless probe.
+async fn tool_row(
+    name: &str,
+    tool: Tool,
+    custom: Option<&str>,
+    probe: Option<&[&str]>,
+    reference: &str,
+) -> Capability {
+    let path = match tools::locate(tool, custom) {
+        Located::Found(path) => path,
+        Located::NotDetected => {
+            return Capability::new(
+                name,
+                "Not detected",
+                "Not found on PATH or in a default install location. If it is installed elsewhere, choose its location in Settings. No software is installed automatically.",
+                reference,
+            )
+        }
+        Located::PermissionDenied => {
+            return Capability::new(
+                name,
+                "Permission denied",
+                "Access denied while checking an executable path. No elevation is attempted.",
+                reference,
+            )
+        }
+        Located::Invalid(e) => {
+            return Capability::new(
+                name,
+                "Not detected",
+                format!("Configured location rejected: {e}"),
+                reference,
+            )
+        }
     };
-    result.push(Capability { name: "NVIDIA driver / NVML devices".into(), status: gpu_status.into(), detail: format!("NVML device discovery: {gpu:?}. This does not verify CUDA execution or profiler support."), reference: "https://developer.nvidia.com/nvidia-management-library-nvml".into() });
+    let mut row = Capability::new(
+        name,
+        "Unverified",
+        "Executable found; it has not been run.",
+        reference,
+    );
+    row.path = Some(path.to_string_lossy().into_owned());
+    let Some(args) = probe else { return row };
+    match tools::probe(&path, args).await {
+        Ok(out) if out.succeeded() => {
+            row.status = "Supported".into();
+            if tool == Tool::Ncu {
+                row.version = first_line(&out.stdout);
+                row.detail = "Executable runs and reports its version. This does not establish that this GPU, driver and permission set can be profiled.".into();
+            } else {
+                row.detail = format!(
+                    "Executable runs. llama-bench has no version option; each result records its build_commit and build_number. Devices from --list-devices: {}",
+                    clip(&out.stdout)
+                );
+            }
+        }
+        Ok(out) => {
+            row.status = "Unsupported".into();
+            row.detail = format!(
+                "Executable found but `{}` exited with status {:?}: {}",
+                args.join(" "),
+                out.status,
+                clip(&out.stderr_tail())
+            );
+        }
+        Err(e) => {
+            row.status = if e.starts_with("Permission denied") {
+                "Permission denied"
+            } else {
+                "Unsupported"
+            }
+            .into();
+            row.detail = e;
+        }
+    }
+    row
+}
+pub async fn capabilities(ncu: Option<String>, bench: Option<String>) -> Vec<Capability> {
+    let mut result = Vec::new();
+    let ncu_row = tool_row(
+        "Nsight Compute CLI",
+        Tool::Ncu,
+        ncu.as_deref(),
+        Some(&["--version"]),
+        NCU_DOCS,
+    )
+    .await;
+    let ncu_path = ncu_row
+        .path
+        .clone()
+        .filter(|_| ncu_row.status == "Supported");
+    result.push(ncu_row);
+    result.push(
+        tool_row(
+            "Nsight Systems CLI",
+            Tool::Nsys,
+            None,
+            None,
+            "https://developer.nvidia.com/nsight-systems",
+        )
+        .await,
+    );
+    result.push(
+        tool_row(
+            "llama-bench",
+            Tool::LlamaBench,
+            bench.as_deref(),
+            Some(&["--list-devices"]),
+            BENCH_DOCS,
+        )
+        .await,
+    );
+    let gpus = tokio::task::spawn_blocking(crate::capture::gpus)
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+    let gpu_name = "NVIDIA GPU and driver";
+    result.push(match &gpus {
+        Ok(list) if !list.is_empty() => {
+            let devices = list
+                .iter()
+                .map(|g| {
+                    format!(
+                        "{} · architecture {}",
+                        g.name,
+                        g.architecture.as_deref().unwrap_or("not reported")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            let mut row = Capability::new(
+                gpu_name,
+                "Supported",
+                format!("{devices}. NVML discovery does not verify profiler support for this architecture."),
+                NVML_DOCS,
+            );
+            row.version = list[0].driver.clone().map(|d| format!("Driver {d}"));
+            row
+        }
+        Ok(_) => Capability::new(
+            gpu_name,
+            "Not detected",
+            "NVML reports no NVIDIA devices.",
+            NVML_DOCS,
+        ),
+        Err(e) if e.to_lowercase().contains("permission") => {
+            Capability::new(gpu_name, "Permission denied", e.clone(), NVML_DOCS)
+        }
+        Err(e) => Capability::new(
+            gpu_name,
+            "Not detected",
+            format!("NVML unavailable: {e}"),
+            NVML_DOCS,
+        ),
+    });
+    let sets = "Profiler section sets";
+    result.push(match &ncu_path {
+        None => Capability::new(
+            sets,
+            "Unverified",
+            "Requires a working Nsight Compute CLI.",
+            NCU_DOCS,
+        ),
+        Some(path) => match tools::probe(std::path::Path::new(path), &["--list-sets"]).await {
+            Ok(out) if out.succeeded() => Capability::new(
+                sets,
+                "Supported",
+                format!("Reported by ncu --list-sets: {}", clip(&out.stdout)),
+                NCU_DOCS,
+            ),
+            Ok(out) => Capability::new(
+                sets,
+                "Unverified",
+                format!(
+                    "ncu --list-sets exited with status {:?}: {}",
+                    out.status,
+                    clip(&out.stderr_tail())
+                ),
+                NCU_DOCS,
+            ),
+            Err(e) => Capability::new(sets, "Unverified", e, NCU_DOCS),
+        },
+    });
     for name in [
-        "CUDA execution",
-        "CUPTI",
+        "CUDA execution of the workload",
         "Performance-counter permissions",
-        "GPU architecture support",
-        "Profiler metrics and sections",
+        "GPU architecture counter support",
     ] {
-        result.push(Capability { name: name.into(), status: "Unverified".into(), detail: "Requires a tool/device-specific probe or real capture. Import-only mode does not establish this capability or elevate privileges.".into(), reference: "https://docs.nvidia.com/nsight-compute/ProfilingGuide/".into() });
+        result.push(Capability::new(
+            name,
+            "Unverified",
+            "Established only by a completed capture on this device. A failed capture reports the profiler's own explanation; privileges are never elevated and counter restrictions are never bypassed.",
+            "https://docs.nvidia.com/nsight-compute/ProfilingGuide/",
+        ));
     }
     result
 }
@@ -309,18 +476,6 @@ mod tests {
     use super::*;
     const HEADER: &str = "ID,Kernel Name,Metric Name,Metric Unit,Metric Value\n";
     #[test]
-    fn missing_tools_are_not_reported_as_installed() {
-        assert_eq!(locate_tool("missing-profiler", &[]), "Not detected");
-        let executable = std::env::current_exe().unwrap();
-        assert_eq!(
-            locate_tool(
-                executable.file_name().unwrap().to_str().unwrap(),
-                &[executable.parent().unwrap().to_owned()]
-            ),
-            "Unverified"
-        );
-    }
-    #[test]
     fn grouped_numbers_and_units_are_explicit() {
         assert_eq!(
             normalize("dram__bytes.sum.per_second", "Gbyte/second", "1,234.5")
@@ -367,9 +522,10 @@ mod tests {
         assert_eq!(r.kernels[0].name, "kernel<int, float>");
         assert!(r.kernels[0].counters[0].reason.is_some());
     }
-    #[test]
-    fn capability_statuses_are_explicit() {
-        assert!(capabilities().iter().all(|c| [
+    #[tokio::test]
+    async fn capability_statuses_are_explicit() {
+        let rows = capabilities(Some("relative/ncu".into()), None).await;
+        assert!(rows.iter().all(|c| [
             "Supported",
             "Unsupported",
             "Not installed",
@@ -378,5 +534,8 @@ mod tests {
             "Unverified"
         ]
         .contains(&c.status.as_str())));
+        // A rejected custom path is never reported as an installed tool.
+        assert_eq!(rows[0].status, "Not detected");
+        assert!(rows[0].path.is_none() && rows[0].version.is_none());
     }
 }

@@ -1,5 +1,18 @@
 # Profiling limitations and requirements
 
+## Update — 15 November 2026
+
+Live capture, `llama-bench` execution, counter-based classification, session comparison, architecture discovery and per-process GPU memory now exist. See [FINAL_FEATURES_REPORT.md](FINAL_FEATURES_REPORT.md). The statements below that describe those as missing are historical. What still holds:
+
+- No real Nsight Compute capture and no real `llama-bench` run has been executed; neither tool was installed where this was developed. A failed capture reports the profiler's own message and is saved as Failed.
+- The correct export command is `ncu --import capture.ncu-rep --page raw --csv --print-units base` (earlier text said `--units base`).
+- Classification matches Nsight Compute counter names by convention and is unverified against a real report. Kernel names, model names and quantization labels are never used, except that attention-related kernels are listed by their own name and labelled as such.
+- Aggregate DRAM traffic is never attributed to model weights. Theoretical peak bandwidth and host/device copy attribution remain unavailable.
+- Per-process GPU memory is dedicated memory from NVML or the Windows GPU performance counters. Per-process GPU utilization is not reported.
+- Linux remains unbuilt and untested.
+
+## Phase 03 text (historical)
+
 This release implements an **import-first** deep profiler and server-API controlled experiments. It does not claim a completed live Nsight capture.
 
 - Optional NVIDIA [Nsight Compute](https://developer.nvidia.com/nsight-compute) produces reports. Export an existing report using `ncu --import capture.ncu-rep --page raw --csv --units base` and save clean CSV output. The app accepts the documented long-form raw schema, not summary/wide/localized formats or proprietary binaries. No installed ncu version was executed during validation.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { aggregate, findings, kvBytes, presets, statistics, type Kernel } from './profiling';
+import { aggregate, kvBytes, presets, statistics, type Kernel } from './profiling';
+import { profileFindings } from './analysis';
 describe('controlled experiment calculations', () => {
   it('uses sample variance and excludes missing values without filling zeros', () => {
     expect(statistics([1,2,3,null,NaN])).toEqual({ count:3,min:1,max:3,mean:2,median:2,variance:1,stddev:1 });
@@ -27,6 +28,6 @@ describe('profiler evidence', () => {
     expect(aggregate([{id:'3',name:'unknown',counters:[]}])[0].total).toBeNull();
   });
   it('does not infer tensor or attention execution from names', () => {
-    expect(findings({schema:1,kernels:[{id:'1',name:'tensor_attention_fp16',counters:[]}],warnings:[]})).toEqual(['Insufficient profiling evidence']);
+    expect(profileFindings({schema:1,kernels:[{id:'1',name:'tensor_attention_fp16',counters:[]}],warnings:[]})).toEqual([]);
   });
 });

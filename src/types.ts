@@ -5,6 +5,6 @@ export interface Snapshot { timestamp_ms: number; os: string; arch: string; cpu_
 export interface Model { name: string; size: number | null; size_vram: number | null; details: { parameter_size?: string; quantization_level?: string; family?: string }; expires_at: string | null }
 export interface OllamaStatus { connected: boolean; version: string | null; installed: Model[]; loaded: Model[]; error: string | null; warnings: string[] }
 export interface BenchmarkResult { output?: string; model: string; generated_tokens: Metric; prompt_tokens: Metric; decode_rate: Metric; prefill_rate: Metric; decode_duration: Metric; prefill_duration: Metric; total_duration: Metric; load_duration: Metric }
-export interface Settings { provider?: string; endpoint: string; interval: number; history: number; charts: boolean }
+export interface Settings { provider?: string; endpoint: string; interval: number; history: number; charts: boolean; ncuPath?: string; llamaBenchPath?: string }
 export type Progress = { kind: 'output'; text: string } | { kind: 'started' };
 

@@ -82,6 +82,90 @@ pub async fn status(client: &reqwest::Client, base: &url::Url) -> ollama::Status
     .await;
     match result {Ok(models)=>ollama::Status{connected:true,version:None,installed:models.clone(),loaded:models,error:None,warnings:vec!["llama.cpp /completion uses the server's loaded model and raw prompt; load and total-request durations are unavailable.".into()]},Err(e)=>ollama::Status{connected:false,version:None,installed:vec![],loaded:vec![],error:Some(e),warnings:vec![]}}
 }
+/// Architecture fields the backend itself reports. Anything it does not
+/// expose stays `None`; nothing is derived from the model name.
+#[derive(Debug, Default, serde::Serialize, PartialEq)]
+pub struct Architecture {
+    pub architecture: Option<String>,
+    pub layers: Option<u64>,
+    pub heads: Option<u64>,
+    pub kv_heads: Option<u64>,
+    pub embedding_length: Option<u64>,
+    pub key_length: Option<u64>,
+    pub context_length: Option<u64>,
+    pub source: String,
+    pub notes: Vec<String>,
+}
+pub fn ollama_architecture(show: &serde_json::Value) -> Architecture {
+    let info = &show["model_info"];
+    let arch = info["general.architecture"].as_str().map(str::to_owned);
+    let field = |suffix: &str| {
+        arch.as_ref()
+            .and_then(|a| info[format!("{a}.{suffix}")].as_u64())
+    };
+    let mut notes = vec![];
+    if info.is_null() {
+        notes.push("The backend returned no model_info metadata.".to_owned());
+    }
+    if let Some(a) = &arch {
+        if info[format!("{a}.attention.head_count")].is_array() {
+            notes.push(
+                "Head counts vary per layer in this model; a single value is not reported."
+                    .to_owned(),
+            );
+        }
+    }
+    Architecture {
+        layers: field("block_count"),
+        heads: field("attention.head_count"),
+        kv_heads: field("attention.head_count_kv"),
+        embedding_length: field("embedding_length"),
+        key_length: field("attention.key_length"),
+        context_length: field("context_length"),
+        architecture: arch,
+        source: "Ollama /api/show model_info (GGUF metadata)".into(),
+        notes,
+    }
+}
+pub async fn architecture(
+    client: &reqwest::Client,
+    base: &url::Url,
+    provider: Provider,
+    model: &str,
+) -> Result<Architecture, String> {
+    if provider == Provider::Ollama {
+        let show: serde_json::Value = client
+            .post(base.join("api/show").map_err(|e| e.to_string())?)
+            .timeout(std::time::Duration::from_secs(10))
+            .json(&serde_json::json!({ "model": model }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Ollama response: {e}"))?;
+        return Ok(ollama_architecture(&show));
+    }
+    let props: serde_json::Value = ollama::get_json(client, base, "props").await?;
+    let models: serde_json::Value = ollama::get_json(client, base, "v1/models")
+        .await
+        .unwrap_or_default();
+    let meta = &models["data"][0]["meta"];
+    Ok(Architecture {
+        embedding_length: meta["n_embd"].as_u64(),
+        context_length: props["default_generation_settings"]["n_ctx"]
+            .as_u64()
+            .or_else(|| meta["n_ctx_train"].as_u64()),
+        source: "llama.cpp server /props and /v1/models".into(),
+        notes: vec![
+            "The llama.cpp server API does not report layer or attention-head counts; enter them manually."
+                .into(),
+        ],
+        ..Default::default()
+    })
+}
 pub fn parse(line: &[u8]) -> Result<Option<GenerateChunk>, String> {
     let text = std::str::from_utf8(line).map_err(|e| e.to_string())?.trim();
     if text.is_empty() || text.starts_with(':') || text == "data: [DONE]" {
@@ -140,6 +224,25 @@ mod tests {
         }
         .validate(Provider::Ollama)
         .is_err());
+    }
+    #[test]
+    fn architecture_uses_only_reported_metadata() {
+        let show = serde_json::json!({"model_info":{"general.architecture":"llama","llama.block_count":32,"llama.attention.head_count":32,"llama.attention.head_count_kv":8,"llama.embedding_length":4096,"llama.context_length":8192}});
+        let a = ollama_architecture(&show);
+        assert_eq!(
+            (a.layers, a.heads, a.kv_heads),
+            (Some(32), Some(32), Some(8))
+        );
+        assert_eq!(a.embedding_length, Some(4096));
+        assert_eq!(a.key_length, None);
+        let none = ollama_architecture(&serde_json::json!({"details":{"family":"llama"}}));
+        assert_eq!(none.layers, None);
+        assert!(!none.notes.is_empty());
+        let varied = ollama_architecture(
+            &serde_json::json!({"model_info":{"general.architecture":"x","x.attention.head_count":[4,8]}}),
+        );
+        assert_eq!(varied.heads, None);
+        assert!(!varied.notes.is_empty());
     }
     #[test]
     fn normalizes_ms_without_inventing_total() {

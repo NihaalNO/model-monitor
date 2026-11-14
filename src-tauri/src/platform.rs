@@ -67,3 +67,32 @@ pub fn adapters() -> Result<Vec<Adapter>, String> {
 pub fn adapters() -> Result<Vec<Adapter>, String> {
     Err("GPU inventory supports Windows and Linux only".into())
 }
+
+/// Per-process dedicated GPU memory from the Windows GPU performance counters
+/// (the source Task Manager uses). Returns raw `(instance name, bytes)` rows.
+#[cfg(target_os = "windows")]
+pub fn process_gpu_memory() -> Result<Vec<(String, u64)>, String> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(rename = "Name")]
+        name: Option<String>,
+        #[serde(rename = "DedicatedUsage")]
+        dedicated: Option<u64>,
+    }
+    let connection = wmi::WMIConnection::new()
+        .map_err(|e| format!("Windows GPU process counters unavailable: {e}"))?;
+    let rows: Vec<Row> = connection
+        .raw_query(
+            "SELECT Name, DedicatedUsage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory",
+        )
+        .map_err(|e| format!("Windows GPU process counters unavailable: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| Some((r.name?, r.dedicated?)))
+        .collect())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn process_gpu_memory() -> Result<Vec<(String, u64)>, String> {
+    Err("The driver did not report per-process GPU memory through NVML, and no other reliable per-process source exists on this platform".into())
+}
