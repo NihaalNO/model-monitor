@@ -5,11 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build",
+    "build": "node scripts/fetch-flags.mjs && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "lint": "eslint .",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "flags": "node scripts/fetch-flags.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

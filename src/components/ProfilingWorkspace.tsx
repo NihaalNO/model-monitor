@@ -9,6 +9,7 @@ import { CapturePanel } from './CapturePanel';
 import { FindingList } from './FindingList';
 import { SessionCompare } from './SessionCompare';
 import { StatusPill } from './ToolStatus';
+import { isEnabled } from '../flags';
 
 export type Operation = 'experiment' | 'profile' | 'capture';
 const number = (n: number | null | undefined, unit = '') => n == null ? 'Unavailable' : `${n.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${unit}`;
@@ -153,14 +154,14 @@ export function ProfilingWorkspace({ mode, model, settings, sample, status, busy
     </section>}
 
     {tab === 'Dashboard' && mode === 'profile' && <>
-      <section className="panel"><h2>What limits performance</h2><p>Findings appear only when measurements support them. Each one lists its evidence, confidence and limits.</p>
+      {isEnabled('performance_findings') && <section className="panel"><h2>What limits performance</h2><p>Findings appear only when measurements support them. Each one lists its evidence, confidence and limits.</p>
         <h3 className="subheading">From the selected profiler report</h3>
         <FindingList findings={report ? profileFindings(report) : []} empty={report ? 'Insufficient profiling evidence: this report has no counter that supports a finding. A capture with the full section set collects more.' : 'Insufficient profiling evidence: no profiler report is selected. Capture or import one below.'}/>
         <h3 className="subheading">From live hardware monitoring</h3>
         <FindingList findings={liveFindings(sample)} empty={sample ? 'No memory, power or thermal pressure in the latest sample.' : 'Waiting for a hardware sample from the desktop app.'}/>
-      </section>
-      <CapturePanel settings={settings} caps={caps} busy={busy} onBusy={b => onBusy(b, 'capture')} onComplete={save} onOpenSettings={onOpenSettings}/>
-      <section className="panel"><h2>Import a report</h2><p>Open a long-form Nsight Compute raw CSV exported with <code>ncu --import capture.ncu-rep --page raw --csv --print-units base</code>. A CSV does not record the model, GPU or profiler version, so those stay unrecorded.</p><label>Profiler report (.csv)<input type="file" accept=".csv" disabled={!desktop || busy} onChange={e => { void loadFile(e.target.files?.[0]); e.target.value = ''; }}/></label></section>
+      </section>}
+      {isEnabled('profiler_capture') && <CapturePanel settings={settings} caps={caps} busy={busy} onBusy={b => onBusy(b, 'capture')} onComplete={save} onOpenSettings={onOpenSettings}/>}
+      {isEnabled('profiler_csv_import') && <section className="panel"><h2>Import a report</h2><p>Open a long-form Nsight Compute raw CSV exported with <code>ncu --import capture.ncu-rep --page raw --csv --print-units base</code>. A CSV does not record the model, GPU or profiler version, so those stay unrecorded.</p><label>Profiler report (.csv)<input type="file" accept=".csv" disabled={!desktop || busy} onChange={e => { void loadFile(e.target.files?.[0]); e.target.value = ''; }}/></label></section>}
       <details><summary>Profiler availability and requirements</summary>{!desktop && <p>Unavailable in browser preview. Open the desktop app to discover local tools.</p>}<div className="table-scroll"><table className="run-table text-table"><thead><tr><th>Capability</th><th>Status</th><th>Detail</th></tr></thead><tbody>{caps.map(c => <tr key={c.name}><td><a href={c.reference} target="_blank" rel="noreferrer">{c.name}</a>{c.version && <small>{c.version}</small>}</td><td><StatusPill status={c.status}/></td><td>{c.detail}{c.path && <small><code>{c.path}</code></small>}</td></tr>)}</tbody></table></div></details>
     </>}
 
@@ -210,7 +211,7 @@ export function ProfilingWorkspace({ mode, model, settings, sample, status, busy
           <Chart title="Decode latency per token by reported prompt tokens" unit="ms" numeric series={[{ name: 'Mean of measured repetitions', color: '#2563eb', values: points.filter(p => p.promptTokens !== null).map(p => [p.promptTokens!, p.decodeMsPerToken]) }]}/>
           <Chart title="Peak GPU memory allocated during trials (system-wide)" unit="GiB" numeric series={[{ name: 'Peak across hardware samples', color: '#2563eb', values: points.filter(p => p.promptTokens !== null).map(p => [p.promptTokens!, p.peakVramBytes === null ? null : p.peakVramBytes / 1024 ** 3]) }]}/>
         </div>
-        <section className="panel"><h2>Context-length effect</h2><FindingList findings={contextFindings(selected?.trials ?? [])} empty="Insufficient evidence: generation speed changed by less than 10% across prompt sizes, or fewer than two prompt sizes were measured."/></section>
+        {isEnabled('performance_findings') && <section className="panel"><h2>Context-length effect</h2><FindingList findings={contextFindings(selected?.trials ?? [])} empty="Insufficient evidence: generation speed changed by less than 10% across prompt sizes, or fewer than two prompt sizes were measured."/></section>}
       </> : <div className="empty-inline"><p>No context-scaling measurements selected. Run an experiment or select a saved experiment in History.</p><button onClick={() => setTab('Dashboard')}>Set up an experiment</button></div>}
       <section className="panel"><div className="panel-heading"><h2>KV-cache estimate</h2><button disabled={!desktop || !model} onClick={() => void detect()}>Read architecture from backend</button></div>
         {detected && <p>Reported by {detected.source}: {detected.architecture ?? 'architecture not reported'} · {detected.layers ?? 'unreported'} layers · {detected.heads ?? 'unreported'} attention heads · {detected.kv_heads ?? 'unreported'} KV heads · embedding {detected.embedding_length ?? 'unreported'} · key length {detected.key_length ?? 'unreported'} · trained context {detected.context_length ?? 'unreported'}{kind ? ` · ${kind}` : ''}. {detected.notes.join(' ')} Unreported values keep what is entered below.</p>}
@@ -224,17 +225,17 @@ export function ProfilingWorkspace({ mode, model, settings, sample, status, busy
       </section>
     </>}
 
-    {tab === 'History' && <section className="panel"><h2>{mode === 'profile' ? 'Profiler sessions' : 'Saved experiments'}</h2><p>Up to 200 sessions; explicit deletion. Export before deleting. Opening a session never reruns inference.{mode === 'profile' && ' Tick two sessions to compare them.'}</p>
+    {tab === 'History' && <section className="panel"><h2>{mode === 'profile' ? 'Profiler sessions' : 'Saved experiments'}</h2><p>Up to 200 sessions; explicit deletion. Export before deleting. Opening a session never reruns inference.{mode === 'profile' && isEnabled('session_compare') && ' Tick two sessions to compare them.'}</p>
       {!mine.length && <div className="empty-inline"><p>{mode === 'profile' ? 'No profiling records yet. Capture or import a Nsight Compute report to inspect kernel and memory measurements.' : 'No experiments saved yet. Run a controlled experiment to compare repeated measurements.'}</p><button onClick={() => setTab('Dashboard')}>{mode === 'profile' ? 'Capture or import a report' : 'Set up an experiment'}</button></div>}
       {mine.map(s => <div className="profiling-history" key={s.id}>
-        {mode === 'profile' && <label className="checkbox compare-check"><input type="checkbox" checked={compareIds.includes(s.id)} disabled={busy} onChange={() => void toggleCompare(s.id)}/>Compare</label>}
+        {mode === 'profile' && isEnabled('session_compare') && <label className="checkbox compare-check"><input type="checkbox" checked={compareIds.includes(s.id)} disabled={busy} onChange={() => void toggleCompare(s.id)}/>Compare</label>}
         <div className="history-summary"><strong>{new Date(s.at).toLocaleString()} · {s.model || 'Model not established'}</strong><small>{s.state} · {String(s.config.source ?? s.config.preset ?? s.backend)} · {s.gpu}</small></div>
         <div className="actions"><button disabled={busy} onClick={() => void analysisStore('get', undefined, s.id).then(rows => { setSelected(rows[0]); setTab('Dashboard'); }).catch(e => setError(String(e)))}>Open</button><button disabled={busy} onClick={() => void analysisStore('delete', undefined, s.id).then(next => { setSessions(next); setCompareIds(ids => ids.filter(x => x !== s.id)); setCompared([]); if (selected?.id === s.id) setSelected(undefined); }).catch(e => setError(String(e)))}>Delete session</button></div>
       </div>)}
     </section>}
-    {tab === 'History' && compared.length === 2 && <SessionCompare a={compared[0]} b={compared[1]}/>}
+    {isEnabled('session_compare') && tab === 'History' && compared.length === 2 && <SessionCompare a={compared[0]} b={compared[1]}/>}
 
-    {selected && <section className="panel"><div className="panel-heading"><h2>Selected {selected.kind} · {selected.state}</h2><button disabled={!desktop} onClick={() => void exportJson(selected, selected.kind === 'profile' ? 'profiling-session.json' : 'experiment-session.json').then(path => setMessage(path ? 'Export saved to ' + path : 'Export cancelled')).catch(e => setError(String(e)))}>Export selected report JSON</button></div>
+    {selected && <section className="panel"><div className="panel-heading"><h2>Selected {selected.kind} · {selected.state}</h2>{isEnabled('history_export') && <button disabled={!desktop} onClick={() => void exportJson(selected, selected.kind === 'profile' ? 'profiling-session.json' : 'experiment-session.json').then(path => setMessage(path ? 'Export saved to ' + path : 'Export cancelled')).catch(e => setError(String(e)))}>Export selected report JSON</button>}</div>
       <p>{selected.model || 'Model not established'} · {selected.backend} · {selected.gpu} · {selected.profiler} · Duration: {number(selected.durationSeconds, 's')}{report ? ` · ${kernels.length} kernel launches` : ''}</p>
       {message && <p role="status">{message}</p>}
       <details><summary>Measurement limitations and session details</summary>{selected.warnings.map((w, i) => <p key={i}>{w}</p>)}<pre>{JSON.stringify(selected.config, null, 2)}</pre></details>

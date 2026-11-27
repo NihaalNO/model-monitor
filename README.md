@@ -184,3 +184,27 @@ Details are in [docs/FINAL_FEATURES_REPORT.md](docs/FINAL_FEATURES_REPORT.md).
 - [Metric definitions](docs/METRICS.md) and [profiling metrics](docs/PROFILING_METRICS.md)
 - [Profiling requirements and limitations](docs/PROFILING_LIMITATIONS.md)
 - [Design system](docs/DESIGN_SYSTEM.md)
+
+## Feature flags
+
+Optional features can be switched off per build with [Flagsmith](https://www.flagsmith.com/). Flags are fetched **at build time only**; the running app never contacts Flagsmith, so the loopback-only, no-telemetry behaviour above still holds.
+
+| Flag | Controls |
+| --- | --- |
+| `gpu_monitoring` | NVIDIA GPU telemetry |
+| `advanced_experiments` | Tests → Advanced Experiments and History → Experiments |
+| `llama_bench` | Tests → llama-bench and History → llama-bench |
+| `profiler_capture` | Live Nsight Compute capture |
+| `profiler_csv_import` | Importing profiler CSV reports |
+| `performance_findings` | Findings panels in Analysis |
+| `attention_analysis` | Analysis → Attention |
+| `session_compare` | Comparing benchmark runs and profiling sessions |
+| `history_export` | CSV and JSON export |
+
+Toggle a flag in the Flagsmith dashboard for the Development or Production environment, then rebuild:
+
+```bash
+FLAGSMITH_ENVIRONMENT_KEY=<environment key> npm run build
+```
+
+`npm run build` fetches flags first (`npm run flags` fetches them alone) and writes `src/generated/flags.json`, which is not committed. Set `FLAGSMITH_API_URL` to use a self-hosted Flagsmith. Without a key, or if Flagsmith is unreachable, the build keeps the last fetched values; with no fetched values every feature is enabled. `npm run dev` uses whatever values were last fetched.

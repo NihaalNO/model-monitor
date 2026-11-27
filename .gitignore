@@ -42,3 +42,6 @@ Thumbs.db
 *.qdrep
 *.nvvp
 profiling-captures/
+
+# Build-time feature flag values fetched from Flagsmith
+src/generated/
